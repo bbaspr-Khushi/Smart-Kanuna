@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ne">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#8B1E24" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="NyayaDesk" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <title>NyayaSetu Legal Chambers — कानुनी सहायता तथा मस्यौदा उपकरण</title>
+    <meta
+      name="description"
+      content="Modern bilingual Nepali and English legal practice website and interactive legal document drafting helper."
+    />
+    <meta property="og:title" content="NyayaSetu Legal Chambers — कानुनी सहायता तथा मस्यौदा उपकरण" />
+    <meta
+      property="og:description"
+      content="Modern bilingual Nepali and English legal practice website and interactive legal document drafting helper."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var mode = window.localStorage.getItem('nyayadesk_theme_mode');
+          if (mode === 'dark') {
+            document.documentElement.classList.add('dark');
+          }
+          var uiLang = window.localStorage.getItem('nyayadesk_ui_language');
+          if (uiLang === 'en' || uiLang === 'ne') {
+            document.documentElement.lang = uiLang;
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FBF9F5] dark:bg-[#0E1116] text-[#1C1917] dark:text-[#F5F3EE] antialiased transition-colors duration-150">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

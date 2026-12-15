@@ -1,0 +1,95 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-serif: "Cormorant Garamond", "Noto Sans Devanagari", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --paper-canvas: #FBF9F5;
+  --paper-surface: #F2EDE4;
+  --paper-card: #FFFFFF;
+  --ink-primary: #1C1917;
+  --ink-secondary: #57534E;
+  --ink-muted: #78716C;
+  --hairline-border: #E5DEC9;
+
+  /* Overridden dynamically at runtime from whiteLabelConfig + themeMode */
+  --brand-primary: #8B1E24;
+  --brand-secondary: #9A6B2F;
+  --brand-accent-text: #8B1E24;
+  --brand-secondary-text: #9A6B2F;
+  --brand-on-primary: #FFFFFF;
+  --brand-tint: rgba(139, 30, 36, 0.08);
+  --brand-secondary-tint: rgba(154, 107, 47, 0.10);
+}
+
+.dark {
+  --paper-canvas: #0E1116;
+  --paper-surface: #161B22;
+  --paper-card: #1C222B;
+  --ink-primary: #F5F3EE;
+  --ink-secondary: #B4BCC8;
+  --ink-muted: #8B949E;
+  --hairline-border: #2B3340;
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--paper-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background-color: var(--paper-canvas);
+  color: var(--ink-primary);
+  margin: 0;
+  min-height: 100vh;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #printable-legal-draft,
+  #printable-legal-draft * {
+    visibility: visible !important;
+  }
+  #printable-legal-draft {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 24px;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+}

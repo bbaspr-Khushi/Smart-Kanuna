@@ -1,0 +1,8 @@
+{
+  "name": "NyayaSetu Legal Chambers",
+  "description": "Modern bilingual Nepali and English legal practice website and interactive legal document drafting helper.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
