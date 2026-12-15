@@ -1,0 +1,850 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Primitives & Validation Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isReqStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidRole(role) {
+      return role in ['advocate_admin', 'associate_lawyer', 'paralegal_staff'];
+    }
+
+    function isDefaultChamber(chamberId) {
+      return chamberId == 'default';
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'bbaspr@gmail.com';
+    }
+
+    function memberExists(chamberId) {
+      return exists(/databases/$(database)/documents/chambers/$(chamberId)/members/$(request.auth.uid));
+    }
+
+    function memberData(chamberId) {
+      return get(/databases/$(database)/documents/chambers/$(chamberId)/members/$(request.auth.uid)).data;
+    }
+
+    function isAdmin(chamberId) {
+      return isDefaultChamber(chamberId) && (
+        isBootstrappedAdmin() ||
+        (isSignedIn() && memberExists(chamberId) && memberData(chamberId).role == 'advocate_admin' && memberData(chamberId).status == 'active')
+      );
+    }
+
+    function isChamberMember(chamberId) {
+      return isDefaultChamber(chamberId) && (
+        isBootstrappedAdmin() ||
+        (isSignedIn() && memberExists(chamberId) && memberData(chamberId).status == 'active')
+      );
+    }
+
+    function isAdvocateOrAdmin(chamberId) {
+      return isAdmin(chamberId) || (
+        isChamberMember(chamberId) && memberData(chamberId).role == 'associate_lawyer'
+      );
+    }
+
+    function isBoundedStringArray(arr, maxItems, maxItemLen) {
+      return arr is list && arr.size() <= maxItems && (
+        arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen)
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserDirectory(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isReqStr(data.displayName, 1, 120)
+        && isValidRole(data.role)
+        && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'deviceId', 'offlineSessionExpiresAt', 'updatedAt'])
+        && data.uid == userId
+        && isReqStr(data.email, 3, 180)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'deviceId', 128)
+        && isOptStr(data, 'offlineSessionExpiresAt', 40)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChamberMember(data, memberId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'addedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'status', 'inviteId', 'addedByUid', 'createdAt', 'updatedAt'])
+        && data.uid == memberId
+        && isReqStr(data.email, 3, 180)
+        && isReqStr(data.displayName, 1, 120)
+        && isValidRole(data.role)
+        && data.status in ['active', 'suspended']
+        && isOptStr(data, 'inviteId', 128)
+        && isReqStr(data.addedByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data, inviteId) {
+      return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'displayName', 'role', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.id == inviteId
+        && isReqStr(data.email, 3, 180)
+        && isReqStr(data.displayName, 1, 120)
+        && isValidRole(data.role)
+        && data.status in ['pending', 'claimed', 'revoked']
+        && isReqStr(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data, clientId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'fullName', 'clientType', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'fullName', 'fullNameNe', 'clientType', 'citizenshipNo', 'phone', 'email', 'address', 'notes', 'assignedToUid', 'version', 'serverRevision', 'createdByUid', 'deletedAt', 'createdAt', 'updatedAt'])
+        && data.id == clientId
+        && data.chamberId == chamberId
+        && isReqStr(data.fullName, 1, 160)
+        && isOptStr(data, 'fullNameNe', 160)
+        && data.clientType in ['individual', 'organization']
+        && isOptStr(data, 'citizenshipNo', 80)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'email', 180)
+        && isOptStr(data, 'address', 300)
+        && isOptStr(data, 'notes', 2000)
+        && isOptStr(data, 'assignedToUid', 128)
+        && data.version is int && data.version >= 1
+        && data.serverRevision is int && data.serverRevision >= 1
+        && isReqStr(data.createdByUid, 1, 128)
+        && isOptStr(data, 'deletedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCase(data, caseId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'caseNumber', 'title', 'clientId', 'status', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'caseNumber', 'title', 'titleNe', 'clientId', 'courtName', 'caseType', 'status', 'opposingParty', 'leadAdvocateUid', 'filingDate', 'summary', 'version', 'serverRevision', 'createdByUid', 'deletedAt', 'createdAt', 'updatedAt'])
+        && data.id == caseId
+        && data.chamberId == chamberId
+        && isReqStr(data.caseNumber, 1, 80)
+        && isReqStr(data.title, 1, 200)
+        && isOptStr(data, 'titleNe', 200)
+        && isValidId(data.clientId)
+        && isOptStr(data, 'courtName', 180)
+        && isOptStr(data, 'caseType', 80)
+        && data.status in ['intake', 'active', 'hearing_scheduled', 'stay', 'closed']
+        && isOptStr(data, 'opposingParty', 180)
+        && isOptStr(data, 'leadAdvocateUid', 128)
+        && isOptStr(data, 'filingDate', 40)
+        && isOptStr(data, 'summary', 4000)
+        && data.version is int && data.version >= 1
+        && data.serverRevision is int && data.serverRevision >= 1
+        && isReqStr(data.createdByUid, 1, 128)
+        && isOptStr(data, 'deletedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, taskId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'title', 'priority', 'status', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'caseId', 'clientId', 'title', 'description', 'priority', 'dueDate', 'status', 'assignedToUid', 'version', 'serverRevision', 'createdByUid', 'deletedAt', 'createdAt', 'updatedAt'])
+        && data.id == taskId
+        && data.chamberId == chamberId
+        && isOptStr(data, 'caseId', 128)
+        && isOptStr(data, 'clientId', 128)
+        && isReqStr(data.title, 1, 200)
+        && isOptStr(data, 'description', 2000)
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && isOptStr(data, 'dueDate', 40)
+        && data.status in ['todo', 'in_progress', 'blocked', 'completed']
+        && isOptStr(data, 'assignedToUid', 128)
+        && data.version is int && data.version >= 1
+        && data.serverRevision is int && data.serverRevision >= 1
+        && isReqStr(data.createdByUid, 1, 128)
+        && isOptStr(data, 'deletedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHearing(data, hearingId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'caseId', 'courtName', 'hearingDate', 'purpose', 'status', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'caseId', 'courtName', 'benchOrRoom', 'hearingDate', 'hearingTime', 'purpose', 'outcomeNotes', 'nextDate', 'status', 'version', 'serverRevision', 'createdByUid', 'deletedAt', 'createdAt', 'updatedAt'])
+        && data.id == hearingId
+        && data.chamberId == chamberId
+        && isValidId(data.caseId)
+        && isReqStr(data.courtName, 1, 180)
+        && isOptStr(data, 'benchOrRoom', 120)
+        && isReqStr(data.hearingDate, 1, 40)
+        && isOptStr(data, 'hearingTime', 40)
+        && isReqStr(data.purpose, 1, 300)
+        && isOptStr(data, 'outcomeNotes', 2000)
+        && isOptStr(data, 'nextDate', 40)
+        && data.status in ['scheduled', 'adjourned', 'completed']
+        && data.version is int && data.version >= 1
+        && data.serverRevision is int && data.serverRevision >= 1
+        && isReqStr(data.createdByUid, 1, 128)
+        && isOptStr(data, 'deletedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentMeta(data, docId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'title', 'fileName', 'mimeType', 'byteSize', 'sha256', 'retentionLocked', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'caseId', 'clientId', 'title', 'category', 'fileName', 'mimeType', 'byteSize', 'sha256', 'retentionLocked', 'version', 'serverRevision', 'createdByUid', 'deletedAt', 'createdAt', 'updatedAt'])
+        && data.id == docId
+        && data.chamberId == chamberId
+        && isOptStr(data, 'caseId', 128)
+        && isOptStr(data, 'clientId', 128)
+        && isReqStr(data.title, 1, 200)
+        && isOptStr(data, 'category', 80)
+        && isReqStr(data.fileName, 1, 220)
+        && isReqStr(data.mimeType, 1, 120)
+        && data.byteSize is int && data.byteSize >= 0 && data.byteSize <= 26214400
+        && isReqStr(data.sha256, 64, 64)
+        && data.retentionLocked is bool
+        && data.version is int && data.version >= 1
+        && data.serverRevision is int && data.serverRevision >= 1
+        && isReqStr(data.createdByUid, 1, 128)
+        && isOptStr(data, 'deletedAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data, invoiceId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'invoiceNo', 'clientId', 'lineItems', 'subtotal', 'taxAmount', 'totalAmount', 'paidAmount', 'status', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'invoiceNo', 'caseId', 'clientId', 'lineItems', 'subtotal', 'taxAmount', 'totalAmount', 'paidAmount', 'dueDate', 'status', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.id == invoiceId
+        && data.chamberId == chamberId
+        && isReqStr(data.invoiceNo, 1, 60)
+        && isOptStr(data, 'caseId', 128)
+        && isValidId(data.clientId)
+        && data.lineItems is list && data.lineItems.size() >= 1 && data.lineItems.size() <= 25 && data.lineItems[0] is map
+        && (data.subtotal is int || data.subtotal is float) && data.subtotal >= 0
+        && (data.taxAmount is int || data.taxAmount is float) && data.taxAmount >= 0
+        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount >= 0
+        && (data.paidAmount is int || data.paidAmount is float) && data.paidAmount >= 0
+        && isOptStr(data, 'dueDate', 40)
+        && data.status in ['draft', 'issued', 'partial', 'paid', 'void']
+        && data.version is int && data.version >= 1
+        && data.serverRevision is int && data.serverRevision >= 1
+        && isReqStr(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data, paymentId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'invoiceId', 'clientId', 'amount', 'method', 'paidAt', 'receivedByUid', 'version', 'serverRevision', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'invoiceId', 'caseId', 'clientId', 'amount', 'method', 'referenceNo', 'paidAt', 'receivedByUid', 'version', 'serverRevision', 'createdAt', 'updatedAt'])
+        && data.id == paymentId
+        && data.chamberId == chamberId
+        && isValidId(data.invoiceId)
+        && isOptStr(data, 'caseId', 128)
+        && isValidId(data.clientId)
+        && (data.amount is int || data.amount is float) && data.amount > 0
+        && data.method in ['cash', 'bank_transfer', 'cheque', 'digital_wallet']
+        && isOptStr(data, 'referenceNo', 100)
+        && isReqStr(data.paidAt, 1, 40)
+        && isReqStr(data.receivedByUid, 1, 128)
+        && data.version is int && data.version >= 1
+        && data.serverRevision is int && data.serverRevision >= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data, activityId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'entityType', 'entityId', 'summary', 'actorUid', 'occurredAt', 'createdAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'entityType', 'entityId', 'summary', 'actorUid', 'occurredAt', 'createdAt'])
+        && data.id == activityId
+        && data.chamberId == chamberId
+        && isReqStr(data.entityType, 1, 40)
+        && isValidId(data.entityId)
+        && isReqStr(data.summary, 1, 500)
+        && data.actorUid == request.auth.uid
+        && isReqStr(data.occurredAt, 1, 40)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDraft(data, draftId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'brandId', 'serviceId', 'draftLanguage', 'showLetterhead', 'draft', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'brandId', 'brandName', 'serviceId', 'serviceTitleEn', 'serviceTitleNe', 'clientName', 'draftLanguage', 'showLetterhead', 'draft', 'clientContext', 'serviceFields', 'version', 'serverRevision', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.id == draftId
+        && data.chamberId == chamberId
+        && isReqStr(data.brandId, 1, 120)
+        && isOptStr(data, 'brandName', 200)
+        && isReqStr(data.serviceId, 1, 120)
+        && isOptStr(data, 'serviceTitleEn', 200)
+        && isOptStr(data, 'serviceTitleNe', 200)
+        && isOptStr(data, 'clientName', 200)
+        && data.draftLanguage in ['nepali', 'english', 'bilingual']
+        && data.showLetterhead is bool
+        && data.draft is map
+        && (!('clientContext' in data) || data.clientContext is map)
+        && (!('serviceFields' in data) || data.serviceFields is map)
+        && data.version is int && data.version >= 1
+        && data.serverRevision is int && data.serverRevision >= 1
+        && isReqStr(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomService(data, serviceId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'titleEn', 'category', 'createdBy', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'code', 'titleEn', 'titleNe', 'category', 'turnaround', 'feeEstimate', 'summary', 'presetFieldKeys', 'intakeFields', 'requiredDocuments', 'createdBy', 'hidden', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.id == serviceId
+        && data.chamberId == chamberId
+        && isOptStr(data, 'code', 40)
+        && isReqStr(data.titleEn, 1, 200)
+        && isOptStr(data, 'titleNe', 200)
+        && isReqStr(data.category, 1, 60)
+        && isOptStr(data, 'turnaround', 120)
+        && isOptStr(data, 'feeEstimate', 120)
+        && isOptStr(data, 'summary', 1000)
+        && (!('presetFieldKeys' in data) || isBoundedStringArray(data.presetFieldKeys, 30, 80))
+        && (!('intakeFields' in data) || (data.intakeFields is list && data.intakeFields.size() <= 40))
+        && (!('requiredDocuments' in data) || isBoundedStringArray(data.requiredDocuments, 25, 200))
+        && data.createdBy in ['user', 'admin']
+        && (!('hidden' in data) || data.hidden is bool)
+        && isReqStr(data.createdByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSampleTemplate(data, serviceId, chamberId) {
+      return data.keys().hasAll(['serviceId', 'chamberId', 'fileName', 'fileType', 'extractedText', 'createdByUid', 'updatedAt'])
+        && data.keys().hasOnly(['serviceId', 'chamberId', 'fileName', 'fileType', 'extractedText', 'createdByUid', 'updatedAt'])
+        && data.serviceId == serviceId
+        && data.chamberId == chamberId
+        && isReqStr(data.fileName, 1, 200)
+        && data.fileType in ['txt', 'docx', 'image', 'pdf', 'manual']
+        && isReqStr(data.extractedText, 1, 50000)
+        && isReqStr(data.createdByUid, 1, 128)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncOperation(data, opId, chamberId) {
+      return data.keys().hasAll(['idempotencyKey', 'chamberId', 'operationId', 'entityType', 'entityId', 'operationType', 'actorUid', 'acknowledgedAt'])
+        && data.keys().hasOnly(['idempotencyKey', 'chamberId', 'operationId', 'entityType', 'entityId', 'operationType', 'actorUid', 'acknowledgedAt'])
+        && data.idempotencyKey == opId
+        && data.chamberId == chamberId
+        && isReqStr(data.operationId, 1, 128)
+        && isReqStr(data.entityType, 1, 40)
+        && isValidId(data.entityId)
+        && data.operationType in ['create', 'update', 'delete']
+        && data.actorUid == request.auth.uid
+        && data.acknowledgedAt is timestamp;
+    }
+
+    function isValidConflict(data, conflictId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'entityType', 'entityId', 'localVersion', 'serverVersion', 'localData', 'serverData', 'conflictingFields', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'entityType', 'entityId', 'localVersion', 'serverVersion', 'localData', 'serverData', 'conflictingFields', 'status', 'createdByUid', 'resolvedByUid', 'resolutionStrategy', 'resolutionNote', 'createdAt', 'updatedAt'])
+        && data.id == conflictId
+        && data.chamberId == chamberId
+        && isReqStr(data.entityType, 1, 40)
+        && isValidId(data.entityId)
+        && data.localVersion is int && data.localVersion >= 0
+        && data.serverVersion is int && data.serverVersion >= 0
+        && data.localData is map
+        && data.serverData is map
+        && isBoundedStringArray(data.conflictingFields, 50, 80)
+        && data.status in ['pending', 'resolved']
+        && isReqStr(data.createdByUid, 1, 128)
+        && isOptStr(data, 'resolvedByUid', 128)
+        && isOptStr(data, 'resolutionStrategy', 40)
+        && isOptStr(data, 'resolutionNote', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId, chamberId) {
+      return data.keys().hasAll(['id', 'chamberId', 'action', 'targetType', 'targetId', 'details', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'chamberId', 'action', 'targetType', 'targetId', 'details', 'actorUid', 'createdAt'])
+        && data.id == logId
+        && data.chamberId == chamberId
+        && isReqStr(data.action, 1, 60)
+        && isReqStr(data.targetType, 1, 60)
+        && isReqStr(data.targetId, 1, 128)
+        && isReqStr(data.details, 1, 1000)
+        && data.actorUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // User Directory (No PII) & Isolated Private PII
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isChamberMember('default'));
+      allow list: if isChamberMember('default') && resource.data.uid is string;
+      allow create: if isValidId(userId)
+        && isValidUserDirectory(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin('default') ||
+          (isOwner(userId) && isChamberMember('default') && incoming().role == memberData('default').role && incoming().status == memberData('default').status)
+        );
+      allow update: if isValidId(userId)
+        && isValidUserDirectory(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin('default') ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin('default');
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin('default'));
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId) && docId == 'profile'
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) || isAdmin('default'));
+        allow update: if isValidId(userId) && docId == 'profile'
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (isOwner(userId) || isAdmin('default'));
+        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin('default'));
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Chamber RBAC Members & Invites
+    // -------------------------------------------------------------------------
+    match /chambers/{chamberId}/members/{memberId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(memberId) && (isOwner(memberId) || isAdmin(chamberId));
+      allow list: if isDefaultChamber(chamberId) && isAdmin(chamberId) && resource.data.uid is string;
+      allow create: if isDefaultChamber(chamberId) && isValidId(memberId)
+        && isValidChamberMember(incoming(), memberId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          (
+            isOwner(memberId) && (
+              (isBootstrappedAdmin() && incoming().role == 'advocate_admin' && incoming().status == 'active' && incoming().addedByUid == request.auth.uid) ||
+              (
+                'inviteId' in incoming() && isValidId(incoming().inviteId)
+                && exists(/databases/$(database)/documents/chambers/$(chamberId)/invites/$(incoming().inviteId))
+                && get(/databases/$(database)/documents/chambers/$(chamberId)/invites/$(incoming().inviteId)).data.email == request.auth.token.email
+                && get(/databases/$(database)/documents/chambers/$(chamberId)/invites/$(incoming().inviteId)).data.status == 'pending'
+                && get(/databases/$(database)/documents/chambers/$(chamberId)/invites/$(incoming().inviteId)).data.role == incoming().role
+                && incoming().status == 'active'
+              )
+            )
+          )
+        );
+      allow update: if isDefaultChamber(chamberId) && isValidId(memberId)
+        && isValidChamberMember(incoming(), memberId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().addedByUid == existing().addedByUid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          (isOwner(memberId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(memberId) && isAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/invites/{inviteId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(inviteId) && (isAdmin(chamberId) || (isSignedIn() && existing().email == request.auth.token.email));
+      allow list: if isDefaultChamber(chamberId) && (
+        (isAdmin(chamberId) && resource.data.email is string) ||
+        (isSignedIn() && resource.data.email == request.auth.token.email)
+      );
+      allow create: if isDefaultChamber(chamberId) && isValidId(inviteId)
+        && isAdmin(chamberId)
+        && isValidInvite(incoming(), inviteId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(inviteId)
+        && isValidInvite(incoming(), inviteId)
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          (
+            isSignedIn()
+            && existing().email == request.auth.token.email
+            && existing().status == 'pending'
+            && incoming().status == 'claimed'
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(inviteId) && isAdmin(chamberId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Priority 1: Clients, Cases, Tasks, Hearings
+    // -------------------------------------------------------------------------
+    match /chambers/{chamberId}/clients/{clientId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(clientId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(clientId)
+        && isChamberMember(chamberId)
+        && isValidClient(incoming(), clientId, chamberId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(clientId)
+        && isChamberMember(chamberId)
+        && isValidClient(incoming(), clientId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'fullNameNe', 'clientType', 'citizenshipNo', 'phone', 'email', 'address', 'notes', 'assignedToUid', 'version', 'serverRevision', 'updatedAt'])
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(clientId) && isAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/cases/{caseId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(caseId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(caseId)
+        && isChamberMember(chamberId)
+        && isValidCase(incoming(), caseId, chamberId)
+        && exists(/databases/$(database)/documents/chambers/$(chamberId)/clients/$(incoming().clientId))
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(caseId)
+        && isChamberMember(chamberId)
+        && isValidCase(incoming(), caseId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          (
+            existing().status != 'closed'
+            && isAdvocateOrAdmin(chamberId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['caseNumber', 'title', 'titleNe', 'clientId', 'courtName', 'caseType', 'status', 'opposingParty', 'leadAdvocateUid', 'filingDate', 'summary', 'version', 'serverRevision', 'updatedAt'])
+          ) ||
+          (
+            existing().status != 'closed'
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'courtName', 'version', 'serverRevision', 'updatedAt'])
+          )
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(caseId) && isAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/tasks/{taskId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(taskId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(taskId)
+        && isChamberMember(chamberId)
+        && isValidTask(incoming(), taskId, chamberId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(taskId)
+        && isChamberMember(chamberId)
+        && isValidTask(incoming(), taskId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['caseId', 'clientId', 'title', 'description', 'priority', 'dueDate', 'status', 'assignedToUid', 'version', 'serverRevision', 'updatedAt'])
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(taskId) && isAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/hearings/{hearingId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(hearingId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(hearingId)
+        && isChamberMember(chamberId)
+        && isValidHearing(incoming(), hearingId, chamberId)
+        && exists(/databases/$(database)/documents/chambers/$(chamberId)/cases/$(incoming().caseId))
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(hearingId)
+        && isChamberMember(chamberId)
+        && isValidHearing(incoming(), hearingId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          (
+            existing().status != 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['courtName', 'benchOrRoom', 'hearingDate', 'hearingTime', 'purpose', 'outcomeNotes', 'nextDate', 'status', 'version', 'serverRevision', 'updatedAt'])
+          )
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(hearingId) && isAdmin(chamberId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Priority 2: Documents Metadata, Invoices, Payments, Activities
+    // -------------------------------------------------------------------------
+    match /chambers/{chamberId}/documents/{documentId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(documentId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(documentId)
+        && isChamberMember(chamberId)
+        && isValidDocumentMeta(incoming(), documentId, chamberId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(documentId)
+        && isChamberMember(chamberId)
+        && isValidDocumentMeta(incoming(), documentId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['caseId', 'clientId', 'title', 'category', 'fileName', 'mimeType', 'byteSize', 'sha256', 'version', 'serverRevision', 'updatedAt'])
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(documentId) && isAdmin(chamberId) && existing().retentionLocked == false;
+    }
+
+    match /chambers/{chamberId}/invoices/{invoiceId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(invoiceId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(invoiceId)
+        && isChamberMember(chamberId)
+        && isValidInvoice(incoming(), invoiceId, chamberId)
+        && exists(/databases/$(database)/documents/chambers/$(chamberId)/clients/$(incoming().clientId))
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdvocateOrAdmin(chamberId) || incoming().status == 'draft');
+      allow update: if isDefaultChamber(chamberId) && isValidId(invoiceId)
+        && isChamberMember(chamberId)
+        && isValidInvoice(incoming(), invoiceId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          (
+            !(existing().status in ['paid', 'void'])
+            && isAdvocateOrAdmin(chamberId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['invoiceNo', 'caseId', 'clientId', 'lineItems', 'subtotal', 'taxAmount', 'totalAmount', 'paidAmount', 'dueDate', 'status', 'version', 'serverRevision', 'updatedAt'])
+          )
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(invoiceId) && isAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/payments/{paymentId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(paymentId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(paymentId)
+        && isAdvocateOrAdmin(chamberId)
+        && isValidPayment(incoming(), paymentId, chamberId)
+        && exists(/databases/$(database)/documents/chambers/$(chamberId)/invoices/$(incoming().invoiceId))
+        && incoming().receivedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(paymentId)
+        && isAdmin(chamberId)
+        && isValidPayment(incoming(), paymentId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().receivedByUid == existing().receivedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isDefaultChamber(chamberId) && isValidId(paymentId) && isAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/activities/{activityId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(activityId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(activityId)
+        && isChamberMember(chamberId)
+        && isValidActivity(incoming(), activityId, chamberId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Preserved Portal Drafts, Custom Services & Sample Templates
+    // -------------------------------------------------------------------------
+    match /chambers/{chamberId}/drafts/{draftId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(draftId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(draftId)
+        && isChamberMember(chamberId)
+        && isValidDraft(incoming(), draftId, chamberId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(draftId)
+        && isChamberMember(chamberId)
+        && isValidDraft(incoming(), draftId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['brandId', 'brandName', 'serviceId', 'serviceTitleEn', 'serviceTitleNe', 'clientName', 'draftLanguage', 'showLetterhead', 'draft', 'clientContext', 'serviceFields', 'version', 'serverRevision', 'updatedAt'])
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(draftId) && isAdvocateOrAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/customServices/{serviceId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(serviceId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(serviceId)
+        && isChamberMember(chamberId)
+        && isValidCustomService(incoming(), serviceId, chamberId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(serviceId)
+        && isChamberMember(chamberId)
+        && isValidCustomService(incoming(), serviceId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['code', 'titleEn', 'titleNe', 'category', 'turnaround', 'feeEstimate', 'summary', 'presetFieldKeys', 'intakeFields', 'requiredDocuments', 'updatedAt'])
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(serviceId) && isAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/sampleTemplates/{serviceId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(serviceId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(serviceId)
+        && isChamberMember(chamberId)
+        && isValidSampleTemplate(incoming(), serviceId, chamberId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(serviceId)
+        && isChamberMember(chamberId)
+        && isValidSampleTemplate(incoming(), serviceId, chamberId)
+        && incoming().serviceId == existing().serviceId
+        && incoming().chamberId == existing().chamberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'fileType', 'extractedText', 'updatedAt'])
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(serviceId) && isAdvocateOrAdmin(chamberId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Synchronization Receipts, Conflict Records & Immutable Audit Logs
+    // -------------------------------------------------------------------------
+    match /chambers/{chamberId}/syncOperations/{opId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(opId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isAdmin(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(opId)
+        && isChamberMember(chamberId)
+        && isValidSyncOperation(incoming(), opId, chamberId)
+        && incoming().acknowledgedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /chambers/{chamberId}/conflicts/{conflictId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(conflictId) && isChamberMember(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isChamberMember(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(conflictId)
+        && isChamberMember(chamberId)
+        && isValidConflict(incoming(), conflictId, chamberId)
+        && incoming().status == 'pending'
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isDefaultChamber(chamberId) && isValidId(conflictId)
+        && isAdvocateOrAdmin(chamberId)
+        && isValidConflict(incoming(), conflictId, chamberId)
+        && incoming().id == existing().id
+        && incoming().chamberId == existing().chamberId
+        && incoming().entityType == existing().entityType
+        && incoming().entityId == existing().entityId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin(chamberId) ||
+          (
+            existing().status == 'pending'
+            && incoming().status == 'resolved'
+            && incoming().resolvedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedByUid', 'resolutionStrategy', 'resolutionNote', 'updatedAt'])
+          )
+        );
+      allow delete: if isDefaultChamber(chamberId) && isValidId(conflictId) && isAdmin(chamberId);
+    }
+
+    match /chambers/{chamberId}/auditLogs/{logId} {
+      allow get: if isDefaultChamber(chamberId) && isValidId(logId) && isAdmin(chamberId);
+      allow list: if isDefaultChamber(chamberId) && isAdmin(chamberId) && resource.data.chamberId == chamberId;
+      allow create: if isDefaultChamber(chamberId) && isValidId(logId)
+        && isChamberMember(chamberId)
+        && isValidAuditLog(incoming(), logId, chamberId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

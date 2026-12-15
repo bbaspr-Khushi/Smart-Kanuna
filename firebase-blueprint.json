@@ -1,0 +1,450 @@
+{
+  "entities": {
+    "UserDirectory": {
+      "title": "UserDirectory",
+      "description": "Chamber directory record without sensitive PII",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["advocate_admin", "associate_lawyer", "paralegal_staff"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII profile for a chamber user",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "offlineSessionExpiresAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "ChamberMember": {
+      "title": "ChamberMember",
+      "description": "Authorized legal chamber member and RBAC role assignment",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["advocate_admin", "associate_lawyer", "paralegal_staff"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "addedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "ChamberInvite": {
+      "title": "ChamberInvite",
+      "description": "Admin-issued chamber role invitation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["advocate_admin", "associate_lawyer", "paralegal_staff"] },
+        "status": { "type": "string", "enum": ["pending", "claimed", "revoked"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "displayName", "role", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Legal chamber client profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fullNameNe": { "type": "string", "maxLength": 160 },
+        "clientType": { "type": "string", "enum": ["individual", "organization"] },
+        "citizenshipNo": { "type": "string", "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 180 },
+        "address": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "assignedToUid": { "type": "string", "maxLength": 128 },
+        "version": { "type": "integer" },
+        "serverRevision": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "fullName", "clientType", "version", "serverRevision", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "LegalCase": {
+      "title": "LegalCase",
+      "description": "Chamber legal case / matter record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "caseNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "titleNe": { "type": "string", "maxLength": 200 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courtName": { "type": "string", "maxLength": 180 },
+        "caseType": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["intake", "active", "hearing_scheduled", "stay", "closed"] },
+        "opposingParty": { "type": "string", "maxLength": 180 },
+        "leadAdvocateUid": { "type": "string", "maxLength": 128 },
+        "filingDate": { "type": "string", "maxLength": 40 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "version": { "type": "integer" },
+        "serverRevision": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "caseNumber", "title", "clientId", "status", "version", "serverRevision", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Chamber action item or deadline",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "blocked", "completed"] },
+        "assignedToUid": { "type": "string", "maxLength": 128 },
+        "version": { "type": "integer" },
+        "serverRevision": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "title", "priority", "status", "version", "serverRevision", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Hearing": {
+      "title": "Hearing",
+      "description": "Scheduled court appearance / Tarikh",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "caseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courtName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "benchOrRoom": { "type": "string", "maxLength": 120 },
+        "hearingDate": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "hearingTime": { "type": "string", "maxLength": 40 },
+        "purpose": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "outcomeNotes": { "type": "string", "maxLength": 2000 },
+        "nextDate": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["scheduled", "adjourned", "completed"] },
+        "version": { "type": "integer" },
+        "serverRevision": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "caseId", "courtName", "hearingDate", "purpose", "status", "version", "serverRevision", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "LegalDocumentMeta": {
+      "title": "LegalDocumentMeta",
+      "description": "Legal document metadata and SHA-256 integrity reference",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 80 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "byteSize": { "type": "integer" },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "retentionLocked": { "type": "boolean" },
+        "version": { "type": "integer" },
+        "serverRevision": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deletedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "title", "fileName", "mimeType", "byteSize", "sha256", "retentionLocked", "version", "serverRevision", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Chamber client billing invoice",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "invoiceNo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lineItems": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["draft", "issued", "partial", "paid", "void"] },
+        "version": { "type": "integer" },
+        "serverRevision": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "invoiceNo", "clientId", "lineItems", "subtotal", "taxAmount", "totalAmount", "paidAmount", "status", "version", "serverRevision", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Recorded fee payment against an invoice",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "invoiceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["cash", "bank_transfer", "cheque", "digital_wallet"] },
+        "referenceNo": { "type": "string", "maxLength": 100 },
+        "paidAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "receivedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "integer" },
+        "serverRevision": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "invoiceId", "clientId", "amount", "method", "paidAt", "receivedByUid", "version", "serverRevision", "createdAt", "updatedAt"]
+    },
+    "Activity": {
+      "title": "Activity",
+      "description": "Immutable chamber matter activity entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "entityType": { "type": "string", "maxLength": 40 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "occurredAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "entityType", "entityId", "summary", "actorUid", "occurredAt", "createdAt"]
+    },
+    "SavedDraft": {
+      "title": "SavedDraft",
+      "description": "Legal document draft stored for chamber sync",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "brandId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "brandName": { "type": "string", "maxLength": 200 },
+        "serviceId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "serviceTitleEn": { "type": "string", "maxLength": 200 },
+        "serviceTitleNe": { "type": "string", "maxLength": 200 },
+        "clientName": { "type": "string", "maxLength": 200 },
+        "draftLanguage": { "type": "string", "enum": ["nepali", "english", "bilingual"] },
+        "showLetterhead": { "type": "boolean" },
+        "draft": { "type": "object" },
+        "clientContext": { "type": "object" },
+        "serviceFields": { "type": "object" },
+        "version": { "type": "integer" },
+        "serverRevision": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "brandId", "serviceId", "draftLanguage", "showLetterhead", "draft", "version", "serverRevision", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CustomService": {
+      "title": "CustomService",
+      "description": "Chamber custom legal service definition",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "code": { "type": "string", "maxLength": 40 },
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "titleNe": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 60 },
+        "turnaround": { "type": "string", "maxLength": 120 },
+        "feeEstimate": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "presetFieldKeys": { "type": "array" },
+        "intakeFields": { "type": "array" },
+        "requiredDocuments": { "type": "array" },
+        "createdBy": { "type": "string", "enum": ["user", "admin"] },
+        "hidden": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "titleEn", "category", "createdBy", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "SampleTemplate": {
+      "title": "SampleTemplate",
+      "description": "Chamber custom sample document template",
+      "type": "object",
+      "properties": {
+        "serviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileType": { "type": "string", "enum": ["txt", "docx", "image", "pdf", "manual"] },
+        "extractedText": { "type": "string", "maxLength": 50000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["serviceId", "chamberId", "fileName", "fileType", "extractedText", "createdByUid", "updatedAt"]
+    },
+    "SyncOperationReceipt": {
+      "title": "SyncOperationReceipt",
+      "description": "Idempotency receipt preventing duplicate sync retries",
+      "type": "object",
+      "properties": {
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "operationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "operationType": { "type": "string", "enum": ["create", "update", "delete"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "acknowledgedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idempotencyKey", "chamberId", "operationId", "entityType", "entityId", "operationType", "actorUid", "acknowledgedAt"]
+    },
+    "ConflictRecord": {
+      "title": "ConflictRecord",
+      "description": "Preserved conflicting entity revisions awaiting authorized resolution",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "localVersion": { "type": "integer" },
+        "serverVersion": { "type": "integer" },
+        "localData": { "type": "object" },
+        "serverData": { "type": "object" },
+        "conflictingFields": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "resolved"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "resolvedByUid": { "type": "string", "maxLength": 128 },
+        "resolutionStrategy": { "type": "string", "maxLength": 40 },
+        "resolutionNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "entityType", "entityId", "localVersion", "serverVersion", "localData", "serverData", "conflictingFields", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and conflict resolution audit entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chamberId": { "type": "string", "enum": ["default"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chamberId", "action", "targetType", "targetId", "details", "actorUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserDirectory" },
+      "description": "Chamber member directory metadata without PII"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Isolated PII and device authorization metadata"
+    },
+    "/chambers/{chamberId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/ChamberMember" },
+      "description": "Chamber RBAC member records"
+    },
+    "/chambers/{chamberId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/ChamberInvite" },
+      "description": "Admin-issued chamber invitations"
+    },
+    "/chambers/{chamberId}/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Chamber clients"
+    },
+    "/chambers/{chamberId}/cases/{caseId}": {
+      "schema": { "$ref": "#/entities/LegalCase" },
+      "description": "Chamber legal cases"
+    },
+    "/chambers/{chamberId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Chamber tasks"
+    },
+    "/chambers/{chamberId}/hearings/{hearingId}": {
+      "schema": { "$ref": "#/entities/Hearing" },
+      "description": "Chamber court hearings"
+    },
+    "/chambers/{chamberId}/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/LegalDocumentMeta" },
+      "description": "Chamber legal document metadata"
+    },
+    "/chambers/{chamberId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Chamber billing invoices"
+    },
+    "/chambers/{chamberId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Chamber fee payments"
+    },
+    "/chambers/{chamberId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/Activity" },
+      "description": "Chamber matter activity logs"
+    },
+    "/chambers/{chamberId}/drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/SavedDraft" },
+      "description": "Chamber saved legal drafts"
+    },
+    "/chambers/{chamberId}/customServices/{serviceId}": {
+      "schema": { "$ref": "#/entities/CustomService" },
+      "description": "Chamber custom legal services"
+    },
+    "/chambers/{chamberId}/sampleTemplates/{serviceId}": {
+      "schema": { "$ref": "#/entities/SampleTemplate" },
+      "description": "Chamber custom sample document templates"
+    },
+    "/chambers/{chamberId}/syncOperations/{opId}": {
+      "schema": { "$ref": "#/entities/SyncOperationReceipt" },
+      "description": "Idempotency receipts for sync operations"
+    },
+    "/chambers/{chamberId}/conflicts/{conflictId}": {
+      "schema": { "$ref": "#/entities/ConflictRecord" },
+      "description": "Conflict records preserving both local and server versions"
+    },
+    "/chambers/{chamberId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable chamber audit logs"
+    }
+  }
+}

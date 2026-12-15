@@ -20,6 +20,7 @@ import { useTranslation } from '../i18n/LanguageContext';
 
 interface GlossaryTranslatorPanelProps {
   isOpen: boolean;
+  isOnline?: boolean;
   activeDraftText: string;
   onInsertTerm: (termText: string) => void;
   onApplyTranslationToDraft: (translatedText: string) => void;
@@ -28,12 +29,13 @@ interface GlossaryTranslatorPanelProps {
 
 export const GlossaryTranslatorPanel: React.FC<GlossaryTranslatorPanelProps> = ({
   isOpen,
+  isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true,
   activeDraftText,
   onInsertTerm,
   onApplyTranslationToDraft,
   onClose,
 }) => {
-  const { t } = useTranslation();
+  const { language, t } = useTranslation();
   const [activeTab, setActiveTab] = useState<'translate' | 'glossary'>('translate');
   const [glossary, setGlossary] = useState<LegalGlossaryEntry[]>(() =>
     loadMergedGlossary()
@@ -101,6 +103,14 @@ export const GlossaryTranslatorPanel: React.FC<GlossaryTranslatorPanelProps> = (
     const trimmed = sourceText.trim();
     if (!trimmed) {
       setTranslationError(t('glossary.errEmpty'));
+      return;
+    }
+    if (!isOnline) {
+      setTranslationError(
+        language === 'ne'
+          ? 'AI कानुनी अनुवादका लागि इन्टरनेट जडान आवश्यक छ। अफलाइनमा कानुनी शब्दकोश ट्याब प्रयोग गर्न सक्नुहुन्छ।'
+          : 'An internet connection is required for AI legal translation. The Legal Glossary dictionary remains available offline.'
+      );
       return;
     }
 

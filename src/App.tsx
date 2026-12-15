@@ -4,13 +4,14 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { WifiOff } from 'lucide-react';
 import {
   DEFAULT_BRAND_ID,
   getBrandById,
 } from './config/whiteLabelConfig';
 import { SERVICES_CONFIG } from './config/servicesConfig';
+import { AuthSessionProvider, useAuthSession } from './context/AuthSessionContext';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { usePWAUpdate } from './hooks/usePWAUpdate';
 import { useTranslation } from './i18n/LanguageContext';
 import {
   applyBrandOverride,
@@ -30,7 +31,6 @@ import {
   enqueueSyncItem,
   getBrandOverride,
   getCachedServiceTemplates,
-  getSavedDraftById,
   initializeAdminSecurity,
   listCustomServices,
   listSampleTemplates,
@@ -48,9 +48,11 @@ import {
   saveServiceOverride,
   ServiceOverrideRecord,
   updateAdminPin,
-  updateSyncItem,
   verifyAdminPin,
 } from './storage/offlineDb';
+import { getAppSettings, listConflicts } from './storage/officeDb';
+import { resolveConflictRecord, runFullSynchronization } from './sync/syncEngine';
+import { ConflictRecord } from './types/office';
 import { mergeServicesCatalog } from './utils/customServiceBuilder';
 import {
   computeAdaptiveBrandTokens,
@@ -60,17 +62,27 @@ import {
 } from './utils/themeUtils';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { AdminDashboard } from './components/AdminDashboard';
+import { ConflictResolutionModal } from './components/ConflictResolutionModal';
+import { ConnectivityStatusBar } from './components/ConnectivityStatusBar';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { HeaderBar } from './components/HeaderBar';
 import { LandingPage } from './components/LandingPage';
 import { LegalHelperWorkspace } from './components/LegalHelperWorkspace';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { RightUtilityDock } from './components/RightUtilityDock';
 import { SavedDraftsScreen } from './components/SavedDraftsScreen';
 import { WhiteLabelSettingsModal } from './components/WhiteLabelSettingsModal';
+import {
+  OfficeManagementWorkspace,
+  OfficeTab,
+} from './components/office/OfficeManagementWorkspace';
 
 const BRAND_STORAGE_KEY = 'whitelabel_legal_active_brand_id';
 
-export default function App() {
+function AppShell() {
   const { isOnline, simulateOffline, setSimulateOffline } = useOnlineStatus();
+  const { session } = useAuthSession();
+  const pwaUpdate = usePWAUpdate();
   const { language, t, pick } = useTranslation();
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(() =>
@@ -87,8 +99,9 @@ export default function App() {
   });
 
   const [activeView, setActiveView] = useState<
-    'landing' | 'workspace' | 'saved-drafts' | 'admin-dashboard'
+    'landing' | 'workspace' | 'saved-drafts' | 'admin-dashboard' | 'office-management'
   >('landing');
+  const [officeInitialTab, setOfficeInitialTab] = useState<OfficeTab>('overview');
   const [returnView, setReturnView] = useState<'landing' | 'workspace'>('landing');
   const [selectedServiceId, setSelectedServiceId] = useState<string>(
     SERVICES_CONFIG[0]?.id ?? 'sifaris'
@@ -111,6 +124,10 @@ export default function App() {
   );
   const [savedDrafts, setSavedDrafts] = useState<SavedDraftRecord[]>([]);
   const [syncQueue, setSyncQueue] = useState<OfflineSyncQueueItem[]>([]);
+  const [conflicts, setConflicts] = useState<ConflictRecord[]>([]);
+  const [activeConflict, setActiveConflict] = useState<ConflictRecord | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | undefined>(undefined);
+  const [syncRefreshToken, setSyncRefreshToken] = useState(0);
   const [cachedTemplates, setCachedTemplates] = useState<CachedServiceTemplate[]>(
     []
   );
@@ -181,11 +198,11 @@ export default function App() {
     setThemeMode((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  // Hydrate cached service templates, custom services, samples, drafts, sync queue, and admin PIN metadata
+  // Hydrate cached service templates, custom services, samples, drafts, sync queue, conflicts, and admin PIN metadata
   useEffect(() => {
     let active = true;
     const initStorage = async () => {
-      const [overrides, customList, samples, drafts, queue, adminMeta] =
+      const [overrides, customList, samples, drafts, queue, adminMeta, confList, settings] =
         await Promise.all([
           listServiceOverrides(),
           listCustomServices(),
@@ -193,6 +210,8 @@ export default function App() {
           listSavedDrafts(),
           listSyncQueue(),
           initializeAdminSecurity(),
+          listConflicts(),
+          getAppSettings(),
         ]);
       const mergedServices = mergeServicesCatalog(
         SERVICES_CONFIG,
@@ -210,6 +229,8 @@ export default function App() {
       setCachedTemplates(templates);
       setSavedDrafts(drafts);
       setSyncQueue(queue);
+      setConflicts(confList);
+      setLastSyncedAt(settings.lastSyncedAt);
       setAdminSecurityMeta(adminMeta);
     };
     void initStorage();
@@ -283,126 +304,86 @@ export default function App() {
   }, [effectiveBrand, adaptiveBrandTokens, themeMode, language, pick]);
 
   const refreshDraftsAndQueue = useCallback(async () => {
-    const [drafts, queue] = await Promise.all([
+    const [drafts, queue, confList, settings] = await Promise.all([
       listSavedDrafts(),
       listSyncQueue(),
+      listConflicts(),
+      getAppSettings(),
     ]);
     setSavedDrafts(drafts);
     setSyncQueue(queue);
+    setConflicts(confList);
+    if (settings.lastSyncedAt) {
+      setLastSyncedAt(settings.lastSyncedAt);
+    }
   }, []);
 
-  const syncPendingQueue = useCallback(async () => {
-    if (!isOnline || syncInFlightRef.current) return;
-    const currentQueue = await listSyncQueue();
-    const pendingItems = currentQueue.filter(
-      (item) => item.status === 'pending' || item.status === 'failed'
-    );
-    if (pendingItems.length === 0) return;
-
-    syncInFlightRef.current = true;
-    setIsSyncingQueue(true);
-
-    try {
-      for (const item of pendingItems) {
-        const syncingItem: OfflineSyncQueueItem = {
-          ...item,
-          status: 'syncing',
-          lastAttemptAt: new Date().toISOString(),
-        };
-        await updateSyncItem(syncingItem);
-        setSyncQueue(await listSyncQueue());
-
-        try {
-          if (item.type === 'extract') {
-            const res = await fetch('/api/gemini/extract', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(item.payload),
-            });
-            if (!res.ok) {
-              throw new Error('Extraction sync rejected by server');
-            }
-            await updateSyncItem({
-              ...syncingItem,
-              status: 'synced',
-              errorMessage: undefined,
-            });
-          } else if (item.type === 'draft') {
-            const res = await fetch('/api/gemini/draft', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(item.payload),
-            });
-            if (!res.ok) {
-              throw new Error('Draft sync rejected by server');
-            }
-            const payload = await res.json();
-            const d = payload.data ?? {};
-
-            if (item.linkedDraftId) {
-              const linked = await getSavedDraftById(item.linkedDraftId);
-              if (linked) {
-                await saveDraftRecord({
-                  ...linked,
-                  draft: {
-                    referenceCode: d.referenceCode || linked.draft.referenceCode,
-                    headingEn: d.headingEn ?? linked.draft.headingEn,
-                    headingNe: d.headingNe ?? linked.draft.headingNe,
-                    addressedTo: d.addressedTo ?? linked.draft.addressedTo,
-                    bodyText: Array.isArray(d.bodyParagraphs)
-                      ? d.bodyParagraphs.join('\n\n')
-                      : linked.draft.bodyText,
-                    clauses: Array.isArray(d.clauses)
-                      ? d.clauses
-                      : linked.draft.clauses,
-                    signatoryLine:
-                      d.signatoryLine || linked.draft.signatoryLine,
-                  },
-                  syncStatus: 'synced',
-                  updatedAt: new Date().toISOString(),
-                });
-              }
-            }
-
-            await updateSyncItem({
-              ...syncingItem,
-              status: 'synced',
-              errorMessage: undefined,
-            });
-          }
-        } catch (err) {
-          await updateSyncItem({
-            ...syncingItem,
-            status: 'failed',
-            errorMessage:
-              err instanceof Error ? err.message : 'Sync failed, will retry online.',
-          });
+  const runSync = useCallback(
+    async (forceManual = false) => {
+      if (!isOnline || syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
+      setIsSyncingQueue(true);
+      try {
+        const result = await runFullSynchronization({
+          isOnline,
+          forceManual,
+        });
+        if (result.lastSyncedAt) {
+          setLastSyncedAt(result.lastSyncedAt);
         }
+        await refreshDraftsAndQueue();
+        setSyncRefreshToken((n) => n + 1);
+      } finally {
+        syncInFlightRef.current = false;
+        setIsSyncingQueue(false);
       }
-      await refreshDraftsAndQueue();
-    } finally {
-      syncInFlightRef.current = false;
-      setIsSyncingQueue(false);
-    }
-  }, [isOnline, refreshDraftsAndQueue]);
+    },
+    [isOnline, refreshDraftsAndQueue]
+  );
+
+  const syncPendingQueue = useCallback(async () => {
+    await runSync(true);
+  }, [runSync]);
 
   // Automatically flush the offline sync queue whenever connectivity returns
   useEffect(() => {
-    const hasPending = syncQueue.some(
-      (item) => item.status === 'pending' || item.status === 'failed'
-    );
-    if (isOnline && hasPending) {
-      void syncPendingQueue();
+    if (!isOnline) return;
+    const now = Date.now();
+    const hasEligiblePending = syncQueue.some((item) => {
+      if (item.status === 'pending') return true;
+      if (item.status === 'failed') {
+        if (!item.nextRetryAt) return true;
+        return new Date(item.nextRetryAt).getTime() <= now;
+      }
+      return false;
+    });
+    if (hasEligiblePending) {
+      void runSync(false);
     }
-  }, [isOnline, syncQueue, syncPendingQueue]);
+  }, [isOnline, syncQueue, runSync]);
 
-  const pendingSyncCount = useMemo(
-    () =>
-      syncQueue.filter(
-        (item) => item.status === 'pending' || item.status === 'failed'
-      ).length,
+  const pendingOnlyCount = useMemo(
+    () => syncQueue.filter((item) => item.status === 'pending' || item.status === 'syncing').length,
     [syncQueue]
   );
+
+  const failedSyncCount = useMemo(
+    () => syncQueue.filter((item) => item.status === 'failed').length,
+    [syncQueue]
+  );
+
+  const pendingSyncCount = pendingOnlyCount + failedSyncCount;
+
+  const pendingConflictsCount = useMemo(
+    () => conflicts.filter((c) => c.status === 'pending').length,
+    [conflicts]
+  );
+
+  const handleOpenOfficeManagement = (tab: OfficeTab = 'overview') => {
+    setOfficeInitialTab(tab);
+    setActiveView('office-management');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleOpenDocumentTool = (serviceId?: string) => {
     setActiveDraftRecord(null);
@@ -609,46 +590,37 @@ export default function App() {
     setAdminSecurityMeta(meta);
   };
 
-  const offlineBanner = !isOnline ? (
-    <div className="bg-[#FFFBEB] dark:bg-[#451A03]/60 border-b border-[#FDE68A] dark:border-[#92400E] px-4 py-2 text-xs text-[#92400E] dark:text-[#FCD34D]">
-      <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 font-medium">
-          <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>{t('offlineBanner.message')}</span>
-        </div>
-        <div className="flex items-center gap-3">
-          {activeView !== 'saved-drafts' && activeView !== 'admin-dashboard' && (
-            <button
-              type="button"
-              onClick={() =>
-                handleOpenSavedDrafts(
-                  activeView === 'workspace' ? 'workspace' : 'landing'
-                )
-              }
-              className="underline font-semibold cursor-pointer"
-            >
-              {t('offlineBanner.viewQueue')} ({pendingSyncCount})
-            </button>
-          )}
-          {simulateOffline && (
-            <button
-              type="button"
-              onClick={() => setSimulateOffline(false)}
-              className="underline font-semibold cursor-pointer"
-            >
-              {t('offlineBanner.goOnline')}
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  ) : null;
-
   return (
     <div className="min-h-screen bg-[#FBF9F5] dark:bg-[#0E1116] text-[#1C1917] dark:text-[#F5F3EE] flex flex-col transition-colors">
-      {offlineBanner}
+      <ConnectivityStatusBar
+        isOnline={isOnline}
+        isSyncing={isSyncingQueue}
+        pendingCount={pendingOnlyCount}
+        failedCount={failedSyncCount}
+        conflictCount={pendingConflictsCount}
+        lastSyncedAt={lastSyncedAt}
+        onSyncNow={() => void syncPendingQueue()}
+        onOpenConflictsOrQueue={() =>
+          handleOpenOfficeManagement(pendingConflictsCount > 0 ? 'sync' : 'sync')
+        }
+      />
 
-      {activeView === 'admin-dashboard' && isAdminAuthenticated ? (
+      {activeView === 'office-management' ? (
+        <OfficeManagementWorkspace
+          brand={effectiveBrand}
+          isOnline={isOnline}
+          isSyncing={isSyncingQueue}
+          themeMode={themeMode}
+          initialTab={officeInitialTab}
+          syncRefreshToken={syncRefreshToken}
+          onToggleTheme={handleToggleTheme}
+          onSyncNow={() => void syncPendingQueue()}
+          onReviewConflict={(conflict) => setActiveConflict(conflict)}
+          onOpenDocumentTool={() => handleOpenDocumentTool()}
+          onBackToPortal={handleBackToWebsite}
+          onDataMutated={refreshDraftsAndQueue}
+        />
+      ) : activeView === 'admin-dashboard' && isAdminAuthenticated ? (
         <AdminDashboard
           baseBrand={baseBrand}
           effectiveBrand={effectiveBrand}
@@ -751,6 +723,7 @@ export default function App() {
             onToggleTheme={handleToggleTheme}
             onSelectBrand={(brandId) => setActiveBrandId(brandId)}
             onLaunchTool={() => handleOpenDocumentTool()}
+            onOpenOfficeManagement={() => handleOpenOfficeManagement('overview')}
             onOpenSavedDrafts={() => handleOpenSavedDrafts('landing')}
             onOpenSettings={() => setIsSettingsOpen(true)}
             onOpenAdminDashboard={handleOpenAdminPortal}
@@ -774,6 +747,7 @@ export default function App() {
             themeMode={themeMode}
             onToggleTheme={handleToggleTheme}
             onSelectBrand={(brandId) => setActiveBrandId(brandId)}
+            onOpenOfficeManagement={() => handleOpenOfficeManagement('overview')}
             onOpenSavedDrafts={() => handleOpenSavedDrafts('landing')}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />
@@ -797,6 +771,42 @@ export default function App() {
         onSuccess={handleAdminAuthSuccess}
         onClose={() => setIsAdminAuthModalOpen(false)}
       />
+
+      <ConflictResolutionModal
+        conflict={activeConflict}
+        userRole={session?.role ?? 'paralegal_staff'}
+        onResolve={async (params) => {
+          await resolveConflictRecord({
+            ...params,
+            actorUid: session?.uid ?? 'local-chamber-user',
+            isOnline,
+          });
+          await refreshDraftsAndQueue();
+          setSyncRefreshToken((n) => n + 1);
+        }}
+        onClose={() => setActiveConflict(null)}
+      />
+
+      <PWAUpdateBanner
+        needRefresh={pwaUpdate.needRefresh}
+        offlineReady={pwaUpdate.offlineReady}
+        updating={pwaUpdate.updating}
+        hasPendingOrUnsavedWork={pendingSyncCount > 0}
+        onApplyUpdate={() => void pwaUpdate.applyUpdate()}
+        onDismissUpdate={pwaUpdate.dismissUpdate}
+        onDismissOfflineReady={pwaUpdate.dismissOfflineReady}
+      />
     </div>
+  );
+}
+
+export default function App() {
+  const { isOnline } = useOnlineStatus();
+  return (
+    <ErrorBoundary>
+      <AuthSessionProvider isOnline={isOnline}>
+        <AppShell />
+      </AuthSessionProvider>
+    </ErrorBoundary>
   );
 }

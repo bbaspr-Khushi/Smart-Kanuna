@@ -1,5 +1,7 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import crypto from 'crypto';
+import express, { NextFunction, Request, Response } from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -9,6 +11,137 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+
+function readFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId?: string };
+      if (parsed.projectId) return parsed.projectId;
+    }
+  } catch {
+    // Fallback to env if config file unavailable
+  }
+  return process.env.FIREBASE_PROJECT_ID || '';
+}
+
+interface CertCache {
+  certs: Record<string, string>;
+  expiresAt: number;
+}
+let googleCertCache: CertCache = { certs: {}, expiresAt: 0 };
+
+async function fetchGooglePublicCerts(): Promise<Record<string, string>> {
+  if (Date.now() < googleCertCache.expiresAt && Object.keys(googleCertCache.certs).length > 0) {
+    return googleCertCache.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to load Firebase verification certificates.');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600_000;
+  googleCertCache = { certs, expiresAt: Date.now() + ttlMs };
+  return certs;
+}
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  email?: string;
+  email_verified?: boolean;
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseUser | null> {
+  const projectId = readFirebaseProjectId();
+  if (!projectId) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      email?: string;
+      email_verified?: boolean;
+    };
+
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload.exp || payload.exp <= nowSec) return null;
+    if (!payload.iat || payload.iat > nowSec + 300) return null;
+    if (payload.aud !== projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+    if (!payload.sub || typeof payload.sub !== 'string') return null;
+
+    const certs = await fetchGooglePublicCerts();
+    const pem = certs[header.kid];
+    if (!pem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const sigValid = verifier.verify(pem, Buffer.from(parts[2], 'base64url'));
+    if (!sigValid) return null;
+
+    return {
+      uid: payload.sub,
+      email: payload.email,
+      email_verified: payload.email_verified,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function apiRateLimiter(maxPerMinute: number) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const bucket = rateBuckets.get(ip);
+    if (!bucket || now > bucket.resetAt) {
+      rateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+      next();
+      return;
+    }
+    if (bucket.count >= maxPerMinute) {
+      res.status(429).json({
+        error: 'Too many requests. Please slow down and retry shortly.',
+      });
+      return;
+    }
+    bucket.count += 1;
+    next();
+  };
+}
+
+async function requireChamberAuth(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required (missing Bearer token).' });
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  const verified = await verifyFirebaseIdToken(token);
+  if (!verified || !verified.email_verified) {
+    res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    return;
+  }
+  (req as Request & { chamberUser?: VerifiedFirebaseUser }).chamberUser = verified;
+  next();
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -353,8 +486,33 @@ function buildFallbackDraft(body: DraftRequestBody) {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '15mb' }));
+
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+    next();
+  });
+
+  app.use('/api', apiRateLimiter(90), (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
+
+  // Protected chamber session verification route
+  app.get('/api/chamber/session', requireChamberAuth, (req: Request, res: Response) => {
+    const chamberUser = (req as Request & { chamberUser?: VerifiedFirebaseUser }).chamberUser;
+    res.json({
+      authenticated: true,
+      uid: chamberUser?.uid,
+      email: chamberUser?.email,
+      verifiedAt: new Date().toISOString(),
+    });
+  });
 
   // 1. Extract structured client fields from citizenship/document photo
   app.post('/api/gemini/extract', async (req: Request, res: Response) => {

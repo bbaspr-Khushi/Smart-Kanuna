@@ -9,6 +9,7 @@ import {
   PracticeAreaItem,
   WhiteLabelBrandConfig,
 } from '../config/whiteLabelConfig';
+import { SyncEntityType } from '../types/office';
 import {
   isValidHexColor,
   sanitizeExternalUrl,
@@ -23,7 +24,6 @@ export interface BrandOverrideRecord {
   logoText: string;
   officeAddressEn: string;
   updatedAt: string;
-  // Extended full white-label fields (optional for backward compatibility)
   principalNameEn?: string;
   principalNameNe?: string;
   tagline?: string;
@@ -68,17 +68,29 @@ export interface SavedDraftRecord {
   draft: EditableDraftSnapshot;
   clientContext: ClientContextData;
   serviceFields: Record<string, string>;
-  syncStatus: 'synced' | 'offline-local' | 'pending-sync';
+  syncStatus: 'synced' | 'offline-local' | 'pending-sync' | 'conflict-pending';
+  version?: number;
+  serverRevision?: number;
   updatedAt: string;
 }
 
 export interface OfflineSyncQueueItem {
   id: string;
-  type: 'extract' | 'draft';
+  operationId?: string;
+  idempotencyKey?: string;
+  type: 'extract' | 'draft' | 'entity';
+  entityType?: SyncEntityType;
+  entityId?: string;
+  operationType?: 'create' | 'update' | 'delete';
+  baseVersion?: number;
   title: string;
-  status: 'pending' | 'syncing' | 'synced' | 'failed';
+  status: 'pending' | 'syncing' | 'synced' | 'failed' | 'conflict';
+  retryCount?: number;
+  nextRetryAt?: string;
   createdAt: string;
+  updatedAt?: string;
   lastAttemptAt?: string;
+  serverAcknowledgedAt?: string;
   errorMessage?: string;
   linkedDraftId?: string;
   payload: Record<string, unknown>;
@@ -139,9 +151,11 @@ export interface AdminSecurityRecord {
   updatedAt: string;
 }
 
-const DB_NAME = 'nyayadesk-offline-db';
-const DB_VERSION = 3;
-const STORES = [
+export const DB_NAME = 'nyayadesk-offline-db';
+export const DB_VERSION = 4;
+
+export const ALL_STORES = [
+  // Preserved portal stores (v1-v3)
   'brandOverrides',
   'cachedTemplates',
   'savedDrafts',
@@ -150,38 +164,75 @@ const STORES = [
   'adminSettings',
   'customServices',
   'sampleTemplates',
+  // Smart Kanuna Office Management stores (v4)
+  'clients',
+  'cases',
+  'tasks',
+  'hearings',
+  'documents',
+  'documentBlobs',
+  'activities',
+  'invoices',
+  'payments',
+  'conflicts',
+  'auditLogs',
+  'userPreferences',
+  'appSettings',
+  'deviceSessions',
 ] as const;
 
-type StoreName = (typeof STORES)[number];
+export type StoreName = (typeof ALL_STORES)[number];
 
+// In-memory safety fallback ONLY when browser IndexedDB is unavailable.
+// Sensitive data is NEVER written to localStorage.
 const memoryFallback = new Map<string, Record<string, unknown>>();
+let clearedLegacyLocalStorage = false;
 
-function getKeyField(store: StoreName): string {
+export function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return `sk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function scrubLegacyLocalStorageMirrors(): void {
+  if (clearedLegacyLocalStorage || typeof window === 'undefined') return;
+  clearedLegacyLocalStorage = true;
+  try {
+    for (const store of ALL_STORES) {
+      window.localStorage.removeItem(`nyayadesk_idb_${store}`);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function getKeyField(store: StoreName): string {
   if (store === 'brandOverrides') return 'brandId';
   if (store === 'serviceOverrides' || store === 'sampleTemplates') return 'serviceId';
+  if (store === 'documentBlobs') return 'documentId';
+  if (store === 'deviceSessions') return 'uid';
   return 'id';
 }
 
-function readFallbackMap(store: StoreName): Record<string, unknown> {
-  try {
-    const raw = window.localStorage.getItem(`nyayadesk_idb_${store}`);
-    if (raw) return JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    // Fall through to in-memory map
-  }
+function readMemoryMap(store: StoreName): Record<string, unknown> {
   return memoryFallback.get(store) ?? {};
 }
 
-function writeFallbackMap(store: StoreName, map: Record<string, unknown>): void {
+function writeMemoryMap(store: StoreName, map: Record<string, unknown>): void {
   memoryFallback.set(store, map);
-  try {
-    window.localStorage.setItem(`nyayadesk_idb_${store}`, JSON.stringify(map));
-  } catch {
-    // Quota or private mode; in-memory fallback already updated
-  }
 }
 
-function openDatabase(): Promise<IDBDatabase | null> {
+export function openDatabase(): Promise<IDBDatabase | null> {
+  scrubLegacyLocalStorageMirrors();
   if (typeof window === 'undefined' || !('indexedDB' in window)) {
     return Promise.resolve(null);
   }
@@ -190,30 +241,92 @@ function openDatabase(): Promise<IDBDatabase | null> {
       const request = window.indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        if (!db.objectStoreNames.contains('brandOverrides')) {
-          db.createObjectStore('brandOverrides', { keyPath: 'brandId' });
+        const tx = request.transaction;
+
+        const ensureStore = (name: StoreName, keyPath: string) => {
+          if (!db.objectStoreNames.contains(name)) {
+            return db.createObjectStore(name, { keyPath });
+          }
+          return tx ? tx.objectStore(name) : null;
+        };
+
+        ensureStore('brandOverrides', 'brandId');
+        ensureStore('cachedTemplates', 'id');
+        ensureStore('savedDrafts', 'id');
+
+        const syncStore = ensureStore('syncQueue', 'id');
+        if (syncStore && !syncStore.indexNames.contains('status')) {
+          syncStore.createIndex('status', 'status', { unique: false });
         }
-        if (!db.objectStoreNames.contains('cachedTemplates')) {
-          db.createObjectStore('cachedTemplates', { keyPath: 'id' });
+
+        ensureStore('serviceOverrides', 'serviceId');
+        ensureStore('adminSettings', 'id');
+        ensureStore('customServices', 'id');
+        ensureStore('sampleTemplates', 'serviceId');
+
+        const clientsStore = ensureStore('clients', 'id');
+        if (clientsStore && !clientsStore.indexNames.contains('syncStatus')) {
+          clientsStore.createIndex('syncStatus', 'syncStatus', { unique: false });
         }
-        if (!db.objectStoreNames.contains('savedDrafts')) {
-          db.createObjectStore('savedDrafts', { keyPath: 'id' });
+
+        const casesStore = ensureStore('cases', 'id');
+        if (casesStore) {
+          if (!casesStore.indexNames.contains('clientId')) {
+            casesStore.createIndex('clientId', 'clientId', { unique: false });
+          }
+          if (!casesStore.indexNames.contains('syncStatus')) {
+            casesStore.createIndex('syncStatus', 'syncStatus', { unique: false });
+          }
         }
-        if (!db.objectStoreNames.contains('syncQueue')) {
-          db.createObjectStore('syncQueue', { keyPath: 'id' });
+
+        const tasksStore = ensureStore('tasks', 'id');
+        if (tasksStore) {
+          if (!tasksStore.indexNames.contains('caseId')) {
+            tasksStore.createIndex('caseId', 'caseId', { unique: false });
+          }
+          if (!tasksStore.indexNames.contains('dueDate')) {
+            tasksStore.createIndex('dueDate', 'dueDate', { unique: false });
+          }
         }
-        if (!db.objectStoreNames.contains('serviceOverrides')) {
-          db.createObjectStore('serviceOverrides', { keyPath: 'serviceId' });
+
+        const hearingsStore = ensureStore('hearings', 'id');
+        if (hearingsStore) {
+          if (!hearingsStore.indexNames.contains('caseId')) {
+            hearingsStore.createIndex('caseId', 'caseId', { unique: false });
+          }
+          if (!hearingsStore.indexNames.contains('hearingDate')) {
+            hearingsStore.createIndex('hearingDate', 'hearingDate', { unique: false });
+          }
         }
-        if (!db.objectStoreNames.contains('adminSettings')) {
-          db.createObjectStore('adminSettings', { keyPath: 'id' });
+
+        const docsStore = ensureStore('documents', 'id');
+        if (docsStore) {
+          if (!docsStore.indexNames.contains('caseId')) {
+            docsStore.createIndex('caseId', 'caseId', { unique: false });
+          }
+          if (!docsStore.indexNames.contains('clientId')) {
+            docsStore.createIndex('clientId', 'clientId', { unique: false });
+          }
         }
-        if (!db.objectStoreNames.contains('customServices')) {
-          db.createObjectStore('customServices', { keyPath: 'id' });
+
+        ensureStore('documentBlobs', 'documentId');
+        ensureStore('activities', 'id');
+
+        const invoicesStore = ensureStore('invoices', 'id');
+        if (invoicesStore && !invoicesStore.indexNames.contains('clientId')) {
+          invoicesStore.createIndex('clientId', 'clientId', { unique: false });
         }
-        if (!db.objectStoreNames.contains('sampleTemplates')) {
-          db.createObjectStore('sampleTemplates', { keyPath: 'serviceId' });
+
+        const paymentsStore = ensureStore('payments', 'id');
+        if (paymentsStore && !paymentsStore.indexNames.contains('invoiceId')) {
+          paymentsStore.createIndex('invoiceId', 'invoiceId', { unique: false });
         }
+
+        ensureStore('conflicts', 'id');
+        ensureStore('auditLogs', 'id');
+        ensureStore('userPreferences', 'id');
+        ensureStore('appSettings', 'id');
+        ensureStore('deviceSessions', 'uid');
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => resolve(null);
@@ -223,11 +336,10 @@ function openDatabase(): Promise<IDBDatabase | null> {
   });
 }
 
-async function idbGetAll<T>(store: StoreName): Promise<T[]> {
+export async function idbGetAll<T>(store: StoreName): Promise<T[]> {
   const db = await openDatabase();
   if (!db) {
-    const map = readFallbackMap(store);
-    return Object.values(map) as T[];
+    return Object.values(readMemoryMap(store)) as T[];
   }
   return new Promise((resolve) => {
     try {
@@ -239,22 +351,19 @@ async function idbGetAll<T>(store: StoreName): Promise<T[]> {
       };
       req.onerror = () => {
         db.close();
-        const map = readFallbackMap(store);
-        resolve(Object.values(map) as T[]);
+        resolve(Object.values(readMemoryMap(store)) as T[]);
       };
     } catch {
       db.close();
-      const map = readFallbackMap(store);
-      resolve(Object.values(map) as T[]);
+      resolve(Object.values(readMemoryMap(store)) as T[]);
     }
   });
 }
 
-async function idbGet<T>(store: StoreName, key: string): Promise<T | null> {
+export async function idbGet<T>(store: StoreName, key: string): Promise<T | null> {
   const db = await openDatabase();
   if (!db) {
-    const map = readFallbackMap(store);
-    return (map[key] as T) ?? null;
+    return (readMemoryMap(store)[key] as T) ?? null;
   }
   return new Promise((resolve) => {
     try {
@@ -266,28 +375,25 @@ async function idbGet<T>(store: StoreName, key: string): Promise<T | null> {
       };
       req.onerror = () => {
         db.close();
-        const map = readFallbackMap(store);
-        resolve((map[key] as T) ?? null);
+        resolve((readMemoryMap(store)[key] as T) ?? null);
       };
     } catch {
       db.close();
-      const map = readFallbackMap(store);
-      resolve((map[key] as T) ?? null);
+      resolve((readMemoryMap(store)[key] as T) ?? null);
     }
   });
 }
 
-async function idbPut<T extends object>(store: StoreName, value: T): Promise<void> {
+export async function idbPut<T extends object>(store: StoreName, value: T): Promise<void> {
   const keyField = getKeyField(store);
   const key = String((value as Record<string, unknown>)[keyField] ?? '');
-  const map = readFallbackMap(store);
-  map[key] = value;
-  writeFallbackMap(store, map);
+  const map = { ...readMemoryMap(store), [key]: value };
+  writeMemoryMap(store, map);
 
   const db = await openDatabase();
   if (!db) return;
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     try {
       const tx = db.transaction(store, 'readwrite');
       tx.objectStore(store).put(value);
@@ -296,20 +402,26 @@ async function idbPut<T extends object>(store: StoreName, value: T): Promise<voi
         resolve();
       };
       tx.onerror = () => {
+        const err = tx.error;
         db.close();
-        resolve();
+        reject(err ?? new Error(`IndexedDB write error in ${store}`));
       };
-    } catch {
+      tx.onabort = () => {
+        const err = tx.error;
+        db.close();
+        reject(err ?? new Error(`IndexedDB transaction aborted in ${store}`));
+      };
+    } catch (err) {
       db.close();
-      resolve();
+      reject(err);
     }
   });
 }
 
-async function idbDelete(store: StoreName, key: string): Promise<void> {
-  const map = readFallbackMap(store);
+export async function idbDelete(store: StoreName, key: string): Promise<void> {
+  const map = { ...readMemoryMap(store) };
   delete map[key];
-  writeFallbackMap(store, map);
+  writeMemoryMap(store, map);
 
   const db = await openDatabase();
   if (!db) return;
@@ -333,8 +445,8 @@ async function idbDelete(store: StoreName, key: string): Promise<void> {
   });
 }
 
-async function idbClear(store: StoreName): Promise<void> {
-  writeFallbackMap(store, {});
+export async function idbClear(store: StoreName): Promise<void> {
+  writeMemoryMap(store, {});
 
   const db = await openDatabase();
   if (!db) return;
@@ -418,7 +530,6 @@ export function applyBrandOverride(
     resolvedImageUrl = undefined;
     customLogoText = monogram;
   } else {
-    // Legacy 5-field override compatibility
     customLogoText = override.logoText?.trim() || undefined;
   }
 
@@ -542,7 +653,11 @@ export async function listSavedDrafts(): Promise<SavedDraftRecord[]> {
 }
 
 export async function saveDraftRecord(record: SavedDraftRecord): Promise<void> {
-  return idbPut('savedDrafts', record);
+  return idbPut('savedDrafts', {
+    ...record,
+    version: record.version ?? 1,
+    serverRevision: record.serverRevision ?? 1,
+  });
 }
 
 export async function getSavedDraftById(
@@ -559,7 +674,7 @@ export async function clearAllSavedDrafts(): Promise<void> {
   return idbClear('savedDrafts');
 }
 
-// Offline Sync Queue
+// Offline Sync Queue (UUID + Idempotency + Retry + Entity Tracking)
 export async function listSyncQueue(): Promise<OfflineSyncQueueItem[]> {
   const items = await idbGetAll<OfflineSyncQueueItem>('syncQueue');
   return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -568,13 +683,28 @@ export async function listSyncQueue(): Promise<OfflineSyncQueueItem[]> {
 export async function enqueueSyncItem(
   item: OfflineSyncQueueItem
 ): Promise<void> {
-  return idbPut('syncQueue', item);
+  const now = new Date().toISOString();
+  const normalized: OfflineSyncQueueItem = {
+    ...item,
+    operationId: item.operationId || item.id || generateUuid(),
+    idempotencyKey: item.idempotencyKey || generateUuid(),
+    entityType:
+      item.entityType || (item.type === 'extract' ? 'extract' : 'draft'),
+    entityId: item.entityId || item.linkedDraftId || item.id,
+    operationType: item.operationType || 'create',
+    retryCount: item.retryCount ?? 0,
+    updatedAt: item.updatedAt || now,
+  };
+  return idbPut('syncQueue', normalized);
 }
 
 export async function updateSyncItem(
   item: OfflineSyncQueueItem
 ): Promise<void> {
-  return idbPut('syncQueue', item);
+  return idbPut('syncQueue', {
+    ...item,
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 export async function deleteSyncItem(id: string): Promise<void> {
@@ -669,7 +799,7 @@ export async function deleteSampleTemplate(serviceId: string): Promise<void> {
   return idbDelete('sampleTemplates', serviceId);
 }
 
-// Admin PIN Security (Salted SHA-256 Digest in IndexedDB, Default Prototype PIN: "1234")
+// Legacy Admin Preview PIN compatibility (strictly stored in IndexedDB, never localStorage)
 export const DEFAULT_DEMO_ADMIN_PIN = '1234';
 const DEFAULT_ADMIN_SALT = 'nyayadesk-chamber-v1';
 
@@ -686,7 +816,6 @@ async function hashPinWithSalt(pin: string, salt: string): Promise<string> {
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  // Safe deterministic fallback if subtle crypto is unavailable
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   for (let i = 0; i < input.length; i += 1) {

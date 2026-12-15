@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Briefcase,
   Check,
   ChevronDown,
   FileText,
@@ -28,6 +29,7 @@ interface HeaderBarProps {
   onToggleTheme: () => void;
   onSelectBrand: (brandId: string) => void;
   onLaunchTool: () => void;
+  onOpenOfficeManagement: () => void;
   onOpenSavedDrafts: () => void;
   onOpenSettings: () => void;
   onOpenAdminDashboard: () => void;
@@ -43,12 +45,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onToggleTheme,
   onSelectBrand,
   onLaunchTool,
+  onOpenOfficeManagement,
   onOpenSavedDrafts,
   onOpenSettings,
   onOpenAdminDashboard,
   onLogoutAdmin,
 }) => {
-  const { t, pick } = useTranslation();
+  const { language, t, pick } = useTranslation();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -139,7 +142,16 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             </div>
           )}
 
-          {/* Desktop Primary CTA (utility controls live in RightUtilityDock on md+) */}
+          {/* Desktop Office Management & Primary CTA */}
+          <button
+            type="button"
+            onClick={onOpenOfficeManagement}
+            className="hidden md:inline-flex min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D8CFBE] dark:border-[#2B3340] bg-white dark:bg-[#161B22] hover:bg-[#F2EDE4] dark:hover:bg-[#212833] text-xs font-semibold text-[#1C1917] dark:text-[#F5F3EE] items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Briefcase className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{language === 'ne' ? 'कार्यालय व्यवस्थापन' : 'Office Management'}</span>
+          </button>
+
           <button
             type="button"
             onClick={onLaunchTool}
@@ -155,6 +167,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
           {/* Mobile Compact Header Controls (<768px where hover dock does not apply) */}
           <div className="flex md:hidden items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenOfficeManagement}
+              title={language === 'ne' ? 'कार्यालय व्यवस्थापन' : 'Office Management'}
+              aria-label={language === 'ne' ? 'कार्यालय व्यवस्थापन' : 'Office Management'}
+              className="min-h-[38px] px-2 py-1.5 rounded-lg border border-[#D8CFBE] dark:border-[#2B3340] bg-white dark:bg-[#161B22] hover:bg-[#F2EDE4] dark:hover:bg-[#212833] text-xs font-medium text-[#1C1917] dark:text-[#F5F3EE] inline-flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <Briefcase className="w-3.5 h-3.5 text-[#57534E] dark:text-[#B4BCC8] shrink-0" aria-hidden="true" />
+            </button>
             <ThemeToggle themeMode={themeMode} onToggle={onToggleTheme} />
 
             <button

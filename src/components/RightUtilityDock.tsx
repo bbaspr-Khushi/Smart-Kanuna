@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Briefcase,
   Check,
   ChevronLeft,
   FolderOpen,
@@ -25,6 +26,7 @@ interface RightUtilityDockProps {
   themeMode: ThemeMode;
   onToggleTheme: () => void;
   onSelectBrand: (brandId: string) => void;
+  onOpenOfficeManagement: () => void;
   onOpenSavedDrafts: () => void;
   onOpenSettings: () => void;
 }
@@ -36,10 +38,11 @@ export const RightUtilityDock: React.FC<RightUtilityDockProps> = ({
   themeMode,
   onToggleTheme,
   onSelectBrand,
+  onOpenOfficeManagement,
   onOpenSavedDrafts,
   onOpenSettings,
 }) => {
-  const { t, pick } = useTranslation();
+  const { language, t, pick } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
   const [isFocusedWithin, setIsFocusedWithin] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
@@ -162,6 +165,20 @@ export const RightUtilityDock: React.FC<RightUtilityDockProps> = ({
             fullWidth
             longLabel
           />
+
+          {/* 1b. Office Management Workspace */}
+          <button
+            type="button"
+            onClick={onOpenOfficeManagement}
+            className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-[#D8CFBE] dark:border-[#2B3340] bg-white dark:bg-[#161B22] hover:bg-[#F2EDE4] dark:hover:bg-[#212833] text-xs font-semibold text-[#1C1917] dark:text-[#F5F3EE] inline-flex items-center justify-start gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Briefcase
+              className="w-3.5 h-3.5 shrink-0"
+              style={{ color: 'var(--brand-accent-text)' }}
+              aria-hidden="true"
+            />
+            <span>{language === 'ne' ? 'कार्यालय व्यवस्थापन' : 'Office Management'}</span>
+          </button>
 
           {/* 2. Saved Drafts & Sync Queue */}
           <button

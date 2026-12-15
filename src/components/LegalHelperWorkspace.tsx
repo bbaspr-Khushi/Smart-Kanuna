@@ -573,30 +573,12 @@ export const LegalHelperWorkspace: React.FC<LegalHelperWorkspaceProps> = ({
     imageDataUrl: string,
     statusMessage: string
   ) => {
-    const sampleFallback =
-      language === 'ne' ? SAMPLE_EXTRACTED_CONTEXT_NE : SAMPLE_EXTRACTED_CONTEXT_EN;
-    const merged: ClientContextData = {
-      fullName: clientContext.fullName || sampleFallback.fullName,
-      citizenshipNo: clientContext.citizenshipNo || sampleFallback.citizenshipNo,
-      fatherGrandfatherName:
-        clientContext.fatherGrandfatherName || sampleFallback.fatherGrandfatherName,
-      address: clientContext.address || sampleFallback.address,
-      date: clientContext.date || TODAY_ISO,
-      caseNotes:
-        clientContext.caseNotes ||
-        (language === 'ne'
-          ? 'अफलाइन खिचिएको स्क्यान — इन्टरनेट आएपछि AI बाट जाँचिन यन्त्रमै सुरक्षित गरिएको छ।'
-          : 'Captured offline — queued in IndexedDB for AI OCR verification when online.'),
-    };
-
-    setClientContext(merged);
-    syncContextToServiceFields(merged, selectedService.id);
-
     const svcTitle = pick(selectedService.titleNe, selectedService.titleEn);
+    const clientLabel = clientContext.fullName.trim() || t('common.unnamedClient');
     await onQueueOfflineRequest({
       id: `extract_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       type: 'extract',
-      title: `${svcTitle} · ${merged.fullName}`,
+      title: `${svcTitle} · ${clientLabel}`,
       status: 'pending',
       createdAt: new Date().toISOString(),
       payload: {
@@ -605,7 +587,11 @@ export const LegalHelperWorkspace: React.FC<LegalHelperWorkspaceProps> = ({
       },
     });
 
-    setExtractionStatusNote(statusMessage);
+    setExtractionStatusNote(
+      language === 'ne'
+        ? `${statusMessage} — AI कागजात पहिचानका लागि इन्टरनेट आवश्यक छ; छवि सुरक्षित रूपमा पर्खाइ सूचीमा राखिएको छ र विवरण हातैले भर्न सकिन्छ।`
+        : `${statusMessage} — Internet connection is required for AI OCR extraction. Scan saved to queue; no client details were fabricated.`
+    );
   };
 
   const runAiExtraction = async (imageDataUrl: string) => {
@@ -2514,6 +2500,7 @@ export const LegalHelperWorkspace: React.FC<LegalHelperWorkspaceProps> = ({
                 {showGlossaryPanel && (
                   <GlossaryTranslatorPanel
                     isOpen={showGlossaryPanel}
+                    isOnline={isOnline}
                     activeDraftText={activeDraft.bodyText}
                     onInsertTerm={handleInsertTermIntoDraft}
                     onApplyTranslationToDraft={handleApplyTranslationToDraft}
